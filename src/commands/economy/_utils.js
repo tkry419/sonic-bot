@@ -1,7 +1,7 @@
-import { emoji as e } from '../../config/config.js'
-import { send, resolveSender } from '../../utils/utils.js'
-import { checkCommandCooldown, formatCooldown } from '../../utils/cooldown.js'
-import { getUser } from '../../database/database.js'
+import { emoji as e } from '../../config/config.js';
+import { jid, send, resolveSender } from '../../utils/utils.js';
+import { checkCommandCooldown, formatCooldown } from '../../utils/cooldown.js';
+import { getUser, hasItem } from '../../database/database.js';
 
 export const JOBS = [
   {
@@ -61,7 +61,13 @@ export const JOBS = [
     emoji: '🎨',
     min: 20,
     max: 120,
-    messages: ['sold a painting', 'completed a commission', 'designed a logo', 'created digital art', 'drew portraits'],
+    messages: [
+      'sold a painting',
+      'completed a commission',
+      'designed a logo',
+      'created digital art',
+      'drew portraits',
+    ],
   },
   {
     name: 'Musician',
@@ -128,77 +134,108 @@ export const JOBS = [
       'went supersonic',
     ],
   },
-]
+];
 
-export const random = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min
+/** @param {number} min @param {number} max */
+export const random = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 
-export const randomFrom = arr => arr[Math.floor(Math.random() * arr.length)]
+/** @template T @param {readonly T[]} arr @returns {T} */
+export const randomFrom = (arr) => {
+  const item = arr[Math.floor(Math.random() * arr.length)];
+  return item ?? /** @type {T} */ (arr[0]);
+};
 
-export const formatCoins = amount => `${e.ring} ${amount.toLocaleString()}`
+/** @param {number} amount */
+export const formatCoins = (amount) => `${amount.toLocaleString()}`;
 
+/** @param {import('../../../types/index.js').WhatsAppSocket} sonic @param {import('../../../types/index.js').WhatsAppMessage} msg @param {string} command @param {number} duration */
 export const checkEconCooldown = async (sonic, msg, command, duration) => {
-  const sender = resolveSender(msg)
-  const cd = checkCommandCooldown(sender, command, duration)
+  const sender = resolveSender(msg, sonic);
+
+  const effectiveDuration = hasItem(sender, 'speedrun') ? Math.floor(duration * 0.8) : duration;
+
+  const cd = checkCommandCooldown(sender, command, effectiveDuration);
 
   if (!cd.allowed) {
-    await send.text(sonic, msg, `${e.time} You can use this command again in *${formatCooldown(cd.remaining)}*`)
-    return false
+    await send.text(
+      sonic,
+      msg,
+      `${e.time} You can use this command again in *${formatCooldown(cd.remaining)}*`,
+    );
+    return false;
   }
 
-  return true
-}
+  return true;
+};
 
 /**
  * Helper to display profile/wallet information with automatic mention handling
- * @param {Object} helpers - Command helpers (text, mention, msg)
- * @param {string} target - The user JID to display
- * @param {string} selfContent - Content to show when viewing own profile
- * @param {string} otherContent - Content to show when viewing someone else's profile
+ * @param {Pick<import('../../../types/index.js').CommandHelpers, 'text' | 'mention' | 'msg' | 'sonic'>} helpers
+ * @param {string} target
+ * @param {string} selfContent
+ * @param {string} [otherContent]
  */
-export const sendProfileDisplay = async ({ text, mention, msg }, target, selfContent, otherContent) => {
-  const ownerJid = resolveSender(msg)
-  const isSelf = target === ownerJid
+export const sendProfileDisplay = async (
+  { text, mention, msg, sonic },
+  target,
+  selfContent,
+  otherContent,
+) => {
+  const ownerJid = resolveSender(msg, sonic);
+  const isSelf = jid.fromUser(target) === jid.fromUser(ownerJid);
 
   if (isSelf) {
-    return text(selfContent)
-  } else {
-    return mention(otherContent, [target])
+    return text(selfContent);
   }
-}
+
+  if (otherContent) {
+    return mention(otherContent, [target]);
+  }
+
+  return null;
+};
 
 /**
  * Factory for bank-related actions (deposit/withdraw)
- * @param {Function} dbFunc - The database function to call (deposit or withdraw)
- * @param {string} sourceKey - The user property to check for 'all' (balance or bank)
- * @param {string} title - The display title for the UI
+ * @param {(userId: string, amount: number) => { success: boolean; balance?: number; bank?: number }} dbFunc
+ * @param {'balance' | 'bank'} sourceKey
+ * @param {string} title
  */
 export const bankAction = (dbFunc, sourceKey, title) => {
+  /** @param {Pick<import('../../../types/index.js').CommandHelpers, 'text' | 'msg'>} helpers @param {string[]} args */
   return async ({ text, msg }, args) => {
-    const sender = resolveSender(msg)
-    const user = getUser(sender)
+    const sender = resolveSender(msg);
+    const user = getUser(sender);
 
-    const amount = args[0]?.toLowerCase() === 'all' ? user[sourceKey] : parseInt(args[0])
-
-    if (!amount || amount <= 0) {
-      return text(`${e.cross} Provide amount! Example: !${title.toLowerCase()} 100 or !${title.toLowerCase()} all`)
+    if (!user) {
+      return text(`${e.cross} Could not load your balance.`);
     }
 
-    const result = dbFunc(sender, amount)
+    const available = sourceKey === 'balance' ? user.balance : user.bank;
+    const amount = args[0]?.toLowerCase() === 'all' ? available : parseInt(args[0] ?? '', 10);
+
+    if (!amount || amount <= 0) {
+      return text(
+        `${e.cross} Provide amount! Example: !${title.toLowerCase()} 100 or !${title.toLowerCase()} all`,
+      );
+    }
+
+    const result = dbFunc(sender, amount);
 
     if (!result.success) {
-      const errorMsg = title === 'DEPOSIT' ? 'Insufficient cash!' : 'Insufficient bank balance!'
-      return text(`${e.cross} ${errorMsg} You have ${formatCoins(user[sourceKey])}`)
+      const errorMsg = title === 'DEPOSIT' ? 'Insufficient cash!' : 'Insufficient bank balance!';
+      return text(`${e.cross} ${errorMsg} You have ${formatCoins(available)}`);
     }
 
     await text(
       `
-╭━━━ 🏦 *${title}* ━━━╮
-┃
-┃ ${e.check} ${title === 'DEPOSIT' ? 'Deposited' : 'Withdrew'}: ${formatCoins(amount)}
-┃
-┃ ${e.star} Cash: ${formatCoins(result.balance)}
-┃ ${e.bolt} Bank: ${formatCoins(result.bank)}
-╰━━━━━━━━━━━━━━━━━━━╯`.trim()
-    )
-  }
-}
+🏦 *${title}*
+
+${e.check} ${title === 'DEPOSIT' ? 'Deposited' : 'Withdrew'}: ${formatCoins(amount)}
+
+${e.star} Cash: ${formatCoins(result.balance ?? 0)}
+${e.bolt} Bank: ${formatCoins(result.bank ?? 0)}
+`.trim(),
+    );
+  };
+};

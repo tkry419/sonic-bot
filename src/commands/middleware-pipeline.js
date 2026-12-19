@@ -1,114 +1,149 @@
-/**
- * Command Middleware Pipeline
- * Provides modular middleware system for command processing
- */
-import { container } from '../core/container.js'
-import { PermissionError, CooldownError } from '../core/errors.js'
+import { readFileSync } from 'fs';
+import { areJidsSameUser } from 'baileys';
+import { container } from '../core/container.js';
+import { PermissionError, CooldownError } from '../core/errors.js';
+import { getErrorMessage } from '../utils/error-message.js';
+import { jid, resolveSender } from '../utils/utils.js';
+import { awardCommandXp, updateDisplayName } from '../database/database.js';
+import { getMode, isGroupAdminOnly, shouldProcessCommand } from '../services/mode-service.js';
 
-/**
- * Middleware context
- */
+const levelUpImage = readFileSync(new URL('../assets/sonic-leveled-up.png', import.meta.url));
+
+/** Commands that must remain reachable for owners to change/view mode in any operating mode. */
+const MODE_COMMAND_ALIASES = new Set(['mode', 'botmode', 'modestatus', 'botmodestatus']);
+
 export class MiddlewareContext {
+  /**
+   * @param {import('../../types/index.js').CommandHelpers} helpers
+   * @param {string[]} args
+   * @param {import('../../types/index.js').Command} command
+   * @param {string} user
+   * @param {import('../../types/index.js').WhatsAppMessage} message
+   */
   constructor(helpers, args, command, user, message) {
-    this.helpers = helpers
-    this.args = args
-    this.command = command
-    this.user = user
-    this.message = message
-    this.correlationId = this.generateCorrelationId()
-    this.startTime = Date.now()
-    this.data = new Map() // For middleware to share data
-    this.stopped = false
-    this.result = null
+    this.helpers = helpers;
+    this.args = args;
+    this.command = command;
+    this.user = user;
+    this.message = message;
+    this.correlationId = this.generateCorrelationId();
+    this.startTime = Date.now();
+    this.data = new Map();
+    this.stopped = false;
+    /** @type {unknown} */
+    this.result = null;
   }
 
   generateCorrelationId() {
-    return `cmd_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
+    return `cmd_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
   }
 
+  /** @param {unknown} [result] */
   stop(result = null) {
-    this.stopped = true
-    this.result = result
+    this.stopped = true;
+    this.result = result;
   }
 
+  /** @param {string} key @param {unknown} value */
   set(key, value) {
-    this.data.set(key, value)
+    this.data.set(key, value);
   }
 
+  /** @param {string} key */
   get(key) {
-    return this.data.get(key)
+    return this.data.get(key);
   }
 
+  /** @param {string} key */
   has(key) {
-    return this.data.has(key)
+    return this.data.has(key);
   }
 }
 
-/**
- * Middleware Pipeline
- */
 export class MiddlewarePipeline {
   constructor() {
-    this.middlewares = []
-    this.logger = null
-    this.cooldownManager = null
-    this.utils = null
-    this.configManager = null
+    /** @type {((context: MiddlewareContext) => Promise<void>)[]} */
+    this.middlewares = [];
+    this.logger = null;
+    this.cooldownManager = null;
+    this.utils = null;
+    this.configManager = null;
+    this.rateLimitBuckets = new Map();
+    this.initialized = false;
   }
 
-  /**
-   * Initialize pipeline dependencies
-   */
   async initialize() {
-    this.logger = container.resolve('logger')
-    this.cooldownManager = container.resolve('cooldownManager')
-    this.utils = container.resolve('utils')
-    this.configManager = container.resolve('configManager')
+    if (this.initialized) return;
 
-    // Register default middlewares
-    await this.registerDefaults()
+    this.logger = container.resolve('logger');
+    this.cooldownManager = container.resolve('cooldownManager');
+    this.utils = container.resolve('utils');
+    this.configManager = container.resolve('configManager');
+
+    await this.registerDefaults();
+    this.initialized = true;
   }
 
-  /**
-   * Add middleware to pipeline
-   */
+  /** @param {(context: MiddlewareContext) => Promise<void>} middleware */
   use(middleware) {
-    this.middlewares.push(middleware)
-    return this
+    this.middlewares.push(middleware);
+    return this;
   }
 
-  /**
-   * Execute middleware pipeline
-   */
+  /** @param {MiddlewareContext} context */
   async execute(context) {
-    const timer = this.logger.timer('middleware:pipeline')
+    const timer = this.logger.timer('middleware:pipeline');
 
     try {
       for (const middleware of this.middlewares) {
         if (context.stopped) {
-          break
+          break;
         }
 
-        await middleware(context)
+        await middleware(context);
       }
 
-      // If not stopped, execute the command
       if (!context.stopped) {
-        const commandTimer = this.logger.timer(`command:${context.command.cmd[0]}`)
+        const commandTimer = this.logger.timer(`command:${context.command.cmd[0]}`);
 
         try {
-          await context.command.run(context.helpers, context.args)
-          commandTimer.end(true, { user: context.user })
+          const commandRunner = context.get('commandRunner') || context.command.run;
+          await commandRunner(context.helpers, context.args);
+          commandTimer.end(true, { user: context.user });
+
+          updateDisplayName(context.user, context.message?.pushName || '');
 
           this.logger.info('Command executed successfully', {
             command: context.command.cmd[0],
             user: context.user,
             duration: Date.now() - context.startTime,
             correlationId: context.correlationId,
-          })
+          });
+
+          try {
+            const randomXp = Math.floor(Math.random() * 16) + 10;
+            const pushName = context.message?.pushName || '';
+            const xpResult = awardCommandXp(context.user, randomXp, pushName);
+
+            if (xpResult?.leveledUp && xpResult?.shouldNotify && xpResult.character) {
+              const char = xpResult.character;
+              const userDigits = jid.fromUser(context.user);
+              const levelUpMsg = `
+🎉 *LEVEL UP!*
+👤 @${userDigits} reached *Level ${xpResult.newLevel}*!
+
+❤️ Max HP: *${char.displayMaxHp || char.max_hp}* (+20)
+⚔️ Attack: *${char.displayAttack || char.attack}*
+🛡️ Defense: *${char.displayDefense || char.defense}*
+✨ Magic: *${char.displayMagicalPower || char.magical_power}* (${char.magical_power_name})`.trim();
+              await context.helpers.image(levelUpImage, levelUpMsg, undefined, [context.user]);
+            }
+          } catch (xpErr) {
+            this.logger.debug('Failed to award command XP:', getErrorMessage(xpErr));
+          }
         } catch (error) {
-          commandTimer.end(false, { user: context.user, error: error.message })
-          throw error
+          commandTimer.end(false, { user: context.user, error: getErrorMessage(error) });
+          throw error;
         }
       }
 
@@ -116,248 +151,340 @@ export class MiddlewarePipeline {
         command: context.command.cmd[0],
         user: context.user,
         stopped: context.stopped,
-      })
+      });
 
-      return context.result
+      return context.result;
     } catch (error) {
       timer.end(false, {
         command: context.command.cmd[0],
         user: context.user,
-        error: error.message,
-      })
+        error: getErrorMessage(error),
+      });
 
-      await this.handleError(error, context)
-      throw error
+      await this.handleError(/** @type {Error} */ (error), context);
+      throw error;
     }
   }
 
-  /**
-   * Handle middleware errors
-   */
+  /** @param {Error} error @param {MiddlewareContext} context */
   async handleError(error, context) {
     this.logger.error('Middleware pipeline error', {
-      error: error.message,
+      error: getErrorMessage(error),
       command: context.command.cmd[0],
       user: context.user,
       correlationId: context.correlationId,
-    })
+    });
 
-    // Send user-friendly error message
-    if (error.getUserMessage) {
-      await context.helpers.text(error.getUserMessage())
+    if ('getUserMessage' in error && typeof error.getUserMessage === 'function') {
+      await context.helpers.text(error.getUserMessage());
     } else {
-      await context.helpers.text('❌ An error occurred while processing your command.')
+      await context.helpers.text('❌ An error occurred while processing your command.');
     }
   }
 
-  /**
-   * Register default middlewares
-   */
   async registerDefaults() {
-    // Authentication middleware
-    this.use(this.createAuthenticationMiddleware())
+    this.use(this.createAuthenticationMiddleware());
 
-    // Permission middleware
-    this.use(this.createPermissionMiddleware())
+    this.use(this.createOperatingModeMiddleware());
 
-    // Cooldown middleware
-    this.use(this.createCooldownMiddleware())
+    this.use(this.createPermissionMiddleware());
 
-    // Rate limiting middleware
-    this.use(this.createRateLimitMiddleware())
+    this.use(this.createCooldownMiddleware());
 
-    // Logging middleware
-    this.use(this.createLoggingMiddleware())
+    this.use(this.createRateLimitMiddleware());
 
-    // Metrics middleware
-    this.use(this.createMetricsMiddleware())
+    this.use(this.createLoggingMiddleware());
+
+    this.use(this.createMetricsMiddleware());
   }
 
-  /**
-   * Authentication middleware
-   */
+  createOperatingModeMiddleware() {
+    return /** @type {(context: MiddlewareContext) => Promise<void>} */ (
+      async (context) => {
+        const aliases = context.command?.cmd || [];
+        const isModeCommand = aliases.some((alias) => MODE_COMMAND_ALIASES.has(alias));
+        const isStatusCommand = aliases.some((alias) => ['modestatus'].includes(alias));
+        const firstArg = (context.args?.[0] || '').toLowerCase();
+        const isModeStatusOnly =
+          isModeCommand &&
+          (!firstArg || ['status', 'show', 'current', 'help', '?'].includes(firstArg));
+
+        if (
+          isStatusCommand ||
+          isModeStatusOnly ||
+          (isModeCommand &&
+            this.utils.isOwner(context.user, context.helpers?.sonic, context.message))
+        ) {
+          context.set('modeChecked', true);
+          return;
+        }
+
+        const chatJid = context.message?.key?.remoteJid;
+        const inGroup = Boolean(chatJid && jid.isGroup(chatJid));
+        const mode = getMode();
+        const needsAdminCheck =
+          inGroup && (mode === 'admin' || isGroupAdminOnly(/** @type {string} */ (chatJid)));
+
+        let isGroupAdmin = false;
+        if (needsAdminCheck) {
+          isGroupAdmin = await this.checkAdminPermissions(
+            context.user,
+            context.message,
+            context.helpers.sonic,
+          );
+        }
+
+        const decision = shouldProcessCommand({
+          user: context.user,
+          chatJid,
+          isGroupAdmin,
+        });
+
+        if (!decision.allowed) {
+          // Silent ignore - avoids spam in restricted chats.
+          this.logger?.debug('Command blocked by operating mode', {
+            mode,
+            reason: decision.reason,
+            user: context.user,
+            chatJid,
+            command: context.command.cmd[0],
+          });
+          context.stop();
+          return;
+        }
+
+        context.set('modeChecked', true);
+        context.set('operatingMode', mode);
+      }
+    );
+  }
+
   createAuthenticationMiddleware() {
-    return async context => {
-      // Check if user is valid
-      if (!context.user) {
-        context.stop()
-        await context.helpers.text('❌ Unable to identify user.')
-        return
-      }
+    return /** @type {(context: MiddlewareContext) => Promise<void>} */ (
+      async (context) => {
+        if (!context.user) {
+          context.stop();
+          await context.helpers.text('❌ Unable to identify user.');
+          return;
+        }
 
-      context.set('authenticated', true)
-    }
+        context.set('authenticated', true);
+      }
+    );
   }
 
-  /**
-   * Permission middleware
-   */
   createPermissionMiddleware() {
-    return async context => {
-      const command = context.command
+    return /** @type {(context: MiddlewareContext) => Promise<void>} */ (
+      async (context) => {
+        const command = context.command;
 
-      // Check if command requires owner permissions
-      if (command.ownerOnly && !this.utils.isOwner(context.user)) {
-        context.stop(new PermissionError('This command is restricted to the bot owner', context.user))
-        await context.helpers.text('👑 This command is only available to the bot owner.')
-        return
-      }
-
-      // Check if command requires admin permissions
-      if (command.adminOnly) {
-        const isAdmin = await this.checkAdminPermissions(context.user, context.message)
-
-        if (!isAdmin) {
-          context.stop(new PermissionError('This command requires admin permissions', context.user, 'admin'))
-          await context.helpers.text('👑 This command requires admin privileges.')
-          return
+        if (
+          command.ownerOnly &&
+          !this.utils.isOwner(context.user, context.helpers?.sonic, context.message)
+        ) {
+          context.stop(
+            new PermissionError(
+              'This command is restricted to the bot owner',
+              context.user,
+              /** @type {string | null} */ ('owner'),
+            ),
+          );
+          await context.helpers.text('👑 This command is only available to the bot owner.');
+          return;
         }
-      }
 
-      context.set('authorized', true)
-    }
+        if (command.adminOnly) {
+          const isAdmin = await this.checkAdminPermissions(
+            context.user,
+            context.message,
+            context.helpers.sonic,
+          );
+
+          if (!isAdmin) {
+            context.stop(
+              new PermissionError(
+                'This command requires admin permissions',
+                context.user,
+                /** @type {string | null} */ ('admin'),
+              ),
+            );
+            await context.helpers.text('👑 This command requires admin privileges.');
+            return;
+          }
+        }
+
+        context.set('authorized', true);
+      }
+    );
   }
 
-  /**
-   * Cooldown middleware
-   */
   createCooldownMiddleware() {
-    return async context => {
-      const command = context.command
-      const user = context.user
+    return /** @type {(context: MiddlewareContext) => Promise<void>} */ (
+      async (context) => {
+        const command = context.command;
+        const user = context.user;
 
-      // Check command-specific cooldown
-      if (command.cooldown) {
-        const cooldown = this.cooldownManager.checkCommandCooldown(user, command.cmd[0], command.cooldown)
-
-        if (!cooldown.allowed) {
-          context.stop(new CooldownError(command.cmd[0], cooldown.remaining))
+        const globalCooldown = this.cooldownManager.checkGlobalCooldown(user);
+        if (!globalCooldown.allowed) {
+          context.stop(new CooldownError('global', globalCooldown.remaining));
           await context.helpers.text(
-            `⏱️ Please wait ${Math.ceil(cooldown.remaining / 1000)} seconds before using this command again.`
-          )
-          return
+            `⏱️ Please slow down and wait ${Math.ceil(globalCooldown.remaining / 1000)} seconds.`,
+          );
+          return;
         }
-      }
 
-      // Check global cooldown
-      const globalCooldown = this.cooldownManager.checkGlobalCooldown(user)
+        if (command.cooldown) {
+          const cooldown = this.cooldownManager.checkCommandCooldown(
+            user,
+            command.cmd[0] ?? 'unknown',
+            command.cooldown,
+          );
 
-      if (!globalCooldown.allowed) {
-        context.stop(new CooldownError('global', globalCooldown.remaining))
-
-        switch (globalCooldown.action) {
-          case 'warn':
+          if (!cooldown.allowed) {
+            context.stop(new CooldownError(command.cmd[0] ?? 'unknown', cooldown.remaining));
             await context.helpers.text(
-              `⏱️ Slow down! Wait *${this.cooldownManager.formatCooldown(globalCooldown.remaining)}* before using another command.`
-            )
-            break
-          case 'react':
-            await context.helpers.react('⏳')
-            break
-          case 'ignore':
-            break
+              `⏱️ Please wait ${Math.ceil(cooldown.remaining / 1000)} seconds before using this command again.`,
+            );
+            return;
+          }
         }
-        return
+
+        context.set('cooldownChecked', true);
       }
-
-      context.set('cooldownChecked', true)
-    }
+    );
   }
 
-  /**
-   * Rate limiting middleware
-   */
   createRateLimitMiddleware() {
-    return async context => {
-      const user = context.user
-      const window = this.configManager.constant('RATE_LIMIT_WINDOW')
-      const maxRequests = this.configManager.constant('RATE_LIMIT_MAX_REQUESTS')
+    return /** @type {(context: MiddlewareContext) => Promise<void>} */ (
+      async (context) => {
+        const user = context.user;
+        const chatId = context.message?.key?.remoteJid;
+        const window = this.configManager.constant('RATE_LIMIT_WINDOW');
+        const maxRequests = this.configManager.constant('RATE_LIMIT_MAX_REQUESTS');
 
-      // This would integrate with a proper rate limiting service
-      // For now, we'll just log it
-      this.logger.debug('Rate limit check', {
-        user,
-        window,
-        maxRequests,
-        correlationId: context.correlationId,
-      })
+        const rateLimitKey = `ratelimit:${user}:${chatId}`;
+        const now = Date.now();
+        const previous = this.rateLimitBuckets.get(rateLimitKey);
 
-      context.set('rateLimited', false)
-    }
+        if (!previous || now - previous.windowStart >= window) {
+          this.rateLimitBuckets.set(rateLimitKey, { windowStart: now, count: 1 });
+          context.set(rateLimitKey, now);
+          context.set('rateLimited', false);
+          return;
+        }
+
+        previous.count += 1;
+
+        if (previous.count > maxRequests) {
+          context.stop(new Error('Rate limit exceeded'));
+          await context.helpers.text('⏱️ Rate limit exceeded. Please wait before trying again.');
+          return;
+        }
+
+        context.set(rateLimitKey, now);
+        context.set('rateLimited', false);
+      }
+    );
   }
 
-  /**
-   * Logging middleware
-   */
   createLoggingMiddleware() {
-    return async context => {
-      this.logger.info('Command processing started', {
-        command: context.command.cmd[0],
-        user: context.user,
-        args: context.args,
-        correlationId: context.correlationId,
-      })
-
-      // Store original helpers for logging
-      const originalText = context.helpers.text
-
-      // Wrap text method to log responses
-      context.helpers.text = async message => {
-        this.logger.debug('Command response', {
+    return /** @type {(context: MiddlewareContext) => Promise<void>} */ (
+      async (context) => {
+        this.logger.info('Command processing started', {
           command: context.command.cmd[0],
           user: context.user,
-          message: message.substring(0, 200), // Truncate long messages
+          args: context.args,
           correlationId: context.correlationId,
-        })
+        });
 
-        return await originalText(message)
+        const originalText = context.helpers.text;
+
+        context.helpers.text = async (/** @type {string} */ message) => {
+          this.logger.debug('Command response', {
+            command: context.command.cmd[0],
+            user: context.user,
+            message: message.substring(0, 200),
+            correlationId: context.correlationId,
+          });
+
+          return await originalText(message);
+        };
+
+        context.set('logged', true);
       }
-
-      context.set('logged', true)
-    }
+    );
   }
 
-  /**
-   * Metrics middleware
-   */
   createMetricsMiddleware() {
-    return async context => {
-      const startTime = Date.now()
+    return /** @type {(context: MiddlewareContext) => Promise<void>} */ (
+      async (context) => {
+        const startTime = Date.now();
 
-      // Store completion handler
-      context.set('metricsStart', startTime)
+        context.set('metricsStart', startTime);
 
-      // This will be called after command execution
-      const originalRun = context.command.run
+        const originalRun = context.command.run;
+        const wrappedRun = async (
+          /** @type {import('../../types/index.js').CommandHelpers} */ helpers,
+          /** @type {string[]} */ cmdArgs,
+        ) => {
+          try {
+            const result = await originalRun(helpers, cmdArgs);
 
-      context.command.run = async (...args) => {
-        const result = await originalRun.apply(context.command, args)
+            const duration = Date.now() - startTime;
 
-        const duration = Date.now() - startTime
+            this.logger.logPerformance(`command:${context.command.cmd[0]}`, duration, true, {
+              user: context.user,
+              argsCount: context.args.length,
+            });
 
-        // Record metrics
-        this.logger.logPerformance(`command:${context.command.cmd[0]}`, duration, true, {
-          user: context.user,
-          argsCount: context.args.length,
-        })
+            return result;
+          } catch (error) {
+            const duration = Date.now() - startTime;
 
-        return result
+            this.logger.logPerformance(`command:${context.command.cmd[0]}`, duration, false, {
+              user: context.user,
+              argsCount: context.args.length,
+            });
+
+            throw error;
+          }
+        };
+
+        context.set('commandRunner', wrappedRun);
       }
+    );
+  }
+
+  /**
+   * @param {string} user
+   * @param {import('../../types/index.js').WhatsAppMessage} message
+   * @param {import('baileys').WASocket} [sonic]
+   */
+  async checkAdminPermissions(user, message, sonic) {
+    if (this.utils.isOwner(user, sonic, message)) {
+      return true;
     }
+
+    const groupJid = message?.key?.remoteJid;
+    if (!groupJid || !jid.isGroup(groupJid) || !sonic) {
+      return false;
+    }
+
+    const sender = resolveSender(message);
+    const metadata = await sonic.groupMetadata(groupJid);
+    const adminIds = metadata.participants
+      .filter((participant) => participant.admin)
+      .map((participant) => participant.id)
+      .filter((id) => typeof id === 'string');
+
+    return adminIds.some(
+      (/** @type {string} */ id) =>
+        (typeof sender === 'string' && areJidsSameUser(id, sender)) ||
+        areJidsSameUser(id, user) ||
+        jid.fromUser(id) === jid.fromUser(sender),
+    );
   }
 
-  /**
-   * Check admin permissions
-   */
-  async checkAdminPermissions(user, message) {
-    // This would integrate with WhatsApp group admin checking
-    // For now, we'll check if user is owner as a fallback
-    return this.utils.isOwner(user)
-  }
-
-  /**
-   * Get pipeline statistics
-   */
   getStats() {
     return {
       middlewareCount: this.middlewares.length,
@@ -365,17 +492,13 @@ export class MiddlewarePipeline {
         index,
         name: m.name || 'anonymous',
       })),
-    }
+    };
   }
 
-  /**
-   * Clear pipeline
-   */
   clear() {
-    this.middlewares = []
-    this.logger?.info('Middleware pipeline cleared')
+    this.middlewares = [];
+    this.logger?.info('Middleware pipeline cleared');
   }
 }
 
-// Register as singleton
-container.singleton('middlewarePipeline', () => new MiddlewarePipeline())
+container.singleton('middlewarePipeline', () => new MiddlewarePipeline());

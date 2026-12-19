@@ -1,35 +1,54 @@
-import { readFileSync, writeFileSync, existsSync } from 'fs'
-import { resolve } from 'path'
-import logger from '../utils/logger.js'
+import { readFileSync, writeFileSync, existsSync } from 'fs';
+import { resolve } from 'path';
+import logger from '../utils/logger.js';
 
-const ENV_PATH = resolve(process.cwd(), '.env')
+/** @param {string} key */
+const loadEnvValue = (key) => {
+  if (process.env[key]?.trim()) return process.env[key].trim();
+  const envPath = resolve(process.cwd(), '.env');
+  if (!existsSync(envPath)) return undefined;
 
+  const line = readFileSync(envPath, 'utf-8')
+    .split('\n')
+    .find((entry) => entry.trim().startsWith(`${key}=`));
+
+  return line?.slice(line.indexOf('=') + 1).trim() || undefined;
+};
+
+/**
+ * @param {string} key
+ * @param {string} value
+ */
 const updateEnvFile = (key, value) => {
-  const env = existsSync(ENV_PATH)
+  const envPath = resolve(process.cwd(), '.env');
+  const env = existsSync(envPath)
     ? Object.fromEntries(
-        readFileSync(ENV_PATH, 'utf-8')
+        readFileSync(envPath, 'utf-8')
           .split('\n')
-          .filter(l => l.includes('='))
-          .map(l => l.split('=').map(s => s.trim()))
+          .filter((l) => l.includes('='))
+          .map((l) => {
+            const separatorIndex = l.indexOf('=');
+            return [l.slice(0, separatorIndex).trim(), l.slice(separatorIndex + 1).trim()];
+          }),
       )
-    : {}
+    : {};
 
-  env[key] = value
+  env[key] = value;
   writeFileSync(
-    ENV_PATH,
+    envPath,
     Object.entries(env)
       .map(([k, v]) => `${k}=${v}`)
-      .join('\n')
-  )
-}
+      .join('\n'),
+  );
+};
 
 export const config = Object.freeze({
-  prefix: process.env.PREFIX || '!',
-  ownerNumber: process.env.OWNER_NUMBER || '',
+  prefix: loadEnvValue('SONIC_PREFIX') || '!',
+  ownerNumber: loadEnvValue('OWNER_NUMBER') || '',
   botName: 'Sonic',
-  version: '3.0.0',
+  version: '4.5.2',
   authDir: 'sonic_session.db',
-})
+});
 
 export const emoji = Object.freeze({
   sonic: '🦔',
@@ -42,6 +61,7 @@ export const emoji = Object.freeze({
   warn: '⚠️',
   info: 'ℹ️',
   menu: '📋',
+  general: '📘',
   group: '👥',
   admin: '👑',
   user: '👤',
@@ -49,14 +69,37 @@ export const emoji = Object.freeze({
   ping: '🏓',
   rocket: '🚀',
   tool: '⚒️',
-})
+  maker: '✨',
+  coin: '🪙',
+  download: '⬇️',
+  rpg: '⚔️',
+  gambling: '🎰',
+  business: '🏢',
+  chats: '💬',
+  community: '🌐',
+  newsletter: '📣',
+  combat: '⚔️',
+  economy: '💰',
+  games: '🎮',
+  downloader: '📥',
+  owner: '🛡️',
+});
 
-let ownerNumber = config.ownerNumber
+let ownerNumber = config.ownerNumber;
 
-export const getOwner = () => ownerNumber
+export const getOwner = () => ownerNumber;
 
-export const setOwner = number => {
-  ownerNumber = number.replace(/[^0-9]/g, '')
-  updateEnvFile('OWNER_NUMBER', ownerNumber)
-  logger.info(`👑 Owner set to: ${ownerNumber}`)
-}
+/**
+ * @param {string} number
+ * @param {{ persist?: boolean }} [options]
+ */
+export const setOwner = (number, options = {}) => {
+  ownerNumber = number.replace(/[^0-9]/g, '');
+  const isTestRuntime =
+    process.env['NODE_ENV'] === 'test' ||
+    Boolean(process.env['JEST_WORKER_ID']) ||
+    process.argv.some((argument) => argument.includes('jest'));
+  const shouldPersist = options.persist ?? !isTestRuntime;
+  if (shouldPersist) updateEnvFile('OWNER_NUMBER', ownerNumber);
+  logger.info(`👑 Owner set to: ${ownerNumber}`);
+};

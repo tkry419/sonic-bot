@@ -1,31 +1,42 @@
 {
   "name": "sonic-bot",
-  "version": "3.0.0",
-  "description": "Sonic WhatsApp bot turns quiet WhatsApp groups into places people actually show up—interactive economy and games for members, faster admin workflows, less manual babysitting.",
+  "version": "4.5.2",
+  "description": "Sonic is a self-hosted WhatsApp community bot for group management, member engagement and admin automation with economy, mini-games and modular command tools.",
   "main": "src/index.js",
   "scripts": {
-    "start": "node --env-file=.env src/index.js"
+    "start": "node --max-http-header-size=65536 --env-file=.env src/index.js",
+    "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config=jest.config.cjs --runInBand --coverage=false --forceExit",
+    "test:coverage": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config=jest.config.cjs --runInBand --forceExit",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "tsc --noEmit -p jsconfig.json",
+    "lint": "npx eslint ."
   },
   "keywords": [
     "sonic",
     "xodobyte",
     "baileys",
     "whatsapp",
-    "group engagement"
+    "group management",
+    "member engagement",
+    "admin automation"
   ],
   "author": "xodobyte",
-  "license": "ISC",
+  "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=22.17.0"
+  },
   "dependencies": {
-    "@cacheable/node-cache": "^3.0.1",
-    "baileys": "^7.0.0-rc10",
-    "better-sqlite3": "^12.9.0",
-    "pino": "^10.3.1",
-    "uuid": "^10.0.0"
+    "baileys": "^7.2.3"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "^22.0.0",
-    "eslint": "^10.3.0"
+    "@types/node": "^26.6.12",
+    "eslint": "^10.17.0",
+    "jest": "^30.5.2",
+    "jest-junit": "^17.0.0",
+    "prettier": "^3.10.3",
+    "typescript": "^7.0.2"
   }
 }

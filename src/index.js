@@ -1,14 +1,23 @@
-import { startSocket } from './core/socket.js'
-import { config } from './config/config.js'
+import { getNodeVersionError } from './utils/node-version.js';
 
-console.log(`
-╔═════════════════════════════════════╗
-║   🦔 SONIC WHATSAPP BOT 💨         ║
-║   v${config.version} | Prefix: ${config.prefix}            ║
-╚═════════════════════════════════════╝
-`)
+const nodeVersionError = getNodeVersionError();
 
-startSocket().catch(err => {
-  console.error('💥 Fatal:', err)
-  process.exit(1)
-})
+if (nodeVersionError) {
+  process.stderr.write(`${nodeVersionError}\n`);
+  process.exit(1);
+} else {
+  const [{ startSocket }, { config }, { default: logger }] = await Promise.all([
+    import('./core/socket.js'),
+    import('./config/config.js'),
+    import('./utils/logger.js'),
+  ]);
+
+  logger.info(`SONIC WHATSAPP BOT 🦔`);
+  logger.info(`v${config.version}`);
+  logger.info(`Prefix: ${config.prefix}`);
+
+  startSocket().catch((err) => {
+    logger.fatal('💥 Fatal:', err);
+    process.exit(1);
+  });
+}

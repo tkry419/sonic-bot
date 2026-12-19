@@ -1,35 +1,64 @@
-process.env.NODE_ENV = 'test'
+import { jest } from '@jest/globals';
 
-const originalConsole = { ...console }
+const isUtilityOnlyTest =
+  process.argv.some((argument) => argument.endsWith('utils.test.js')) &&
+  !process.argv.some((argument) => argument.endsWith('database.test.js'));
+
+if (!isUtilityOnlyTest) {
+  await import('../src/config/config-manager.js');
+  await import('../src/utils/utils.js');
+  await import('../src/commands/middleware-pipeline.js');
+}
+
+await import('../src/utils/enhanced-logger.js');
+await import('../src/utils/enhanced-cooldown.js');
+await import('../src/cache/cache-manager.js');
+await import('../src/database/connection-pool.js');
+await import('../src/commands/command-registry.js');
+
+global.jest = jest;
+
+import logger from '../src/utils/logger.js';
 
 beforeEach(() => {
-  jest.spyOn(console, 'log').mockImplementation(() => {})
-  jest.spyOn(console, 'warn').mockImplementation(() => {})
-  jest.spyOn(console, 'error').mockImplementation(() => {})
-})
+  jest.spyOn(console, 'log').mockImplementation(() => undefined);
+  jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  jest.spyOn(console, 'error').mockImplementation(() => undefined);
+});
 
 afterEach(() => {
-  jest.restoreAllMocks()
-})
+  jest.restoreAllMocks();
+});
 
 global.testUtils = {
-  createMockMessage: (overrides = {}) => ({
-    key: {
+  createMockMessage: (overrides = {}) => {
+    const conversation = overrides.message?.conversation ?? 'test message';
+    const message = { conversation, ...overrides.message };
+    const key = {
       remoteJid: '1234567890@s.whatsapp.net',
       id: 'test-message-id',
       participant: '1234567890@s.whatsapp.net',
       ...overrides.key,
-    },
-    message: {
-      conversation: 'test message',
-      extendedTextMessage: {
-        text: 'test message',
-      },
-      ...overrides.message,
-    },
-    messageTimestamp: Date.now(),
-    ...overrides,
-  }),
+    };
+
+    if (overrides.key?.participant && !overrides.key.remoteJid) {
+      key.remoteJid = overrides.key.participant;
+    }
+
+    if (message.extendedTextMessage) {
+      message.extendedTextMessage = {
+        text: conversation,
+        ...message.extendedTextMessage,
+      };
+    }
+
+    return {
+      ...overrides,
+      key,
+      message,
+      messageTimestamp: Date.now(),
+    };
+  },
 
   createMockUser: (overrides = {}) => ({
     id: '1234567890@s.whatsapp.net',
@@ -48,23 +77,26 @@ global.testUtils = {
     ...overrides,
   }),
 
-  waitFor: (ms = 0) => new Promise(resolve => setTimeout(resolve, ms)),
+  waitFor: (ms = 0) =>
+    new Promise((resolve) => {
+      setTimeout(resolve, ms);
+    }),
 
   createMockContainer: () => {
-    const services = new Map()
+    const services = new Map();
 
     return {
       register: (name, factory) => services.set(name, factory),
-      resolve: name => {
-        const factory = services.get(name)
+      resolve: (name) => {
+        const factory = services.get(name);
         if (!factory) {
-          throw new Error(`Service ${name} not registered`)
+          throw new Error(`Service ${name} not registered`);
         }
-        return typeof factory === 'function' ? factory() : factory
+        return typeof factory === 'function' ? factory() : factory;
       },
-      has: name => services.has(name),
+      has: (name) => services.has(name),
       clear: () => services.clear(),
-    }
+    };
   },
 
   createMockLogger: () => ({
@@ -80,40 +112,40 @@ global.testUtils = {
   }),
 
   createMockCache: () => {
-    const cache = new Map()
+    const cache = new Map();
 
     return {
-      get: jest.fn(key => cache.get(key) || null),
+      get: jest.fn((key) => cache.get(key) || null),
       set: jest.fn((key, value) => cache.set(key, value)),
-      delete: jest.fn(key => cache.delete(key)),
+      delete: jest.fn((key) => cache.delete(key)),
       clear: jest.fn(() => cache.clear()),
-      has: jest.fn(key => cache.has(key)),
+      has: jest.fn((key) => cache.has(key)),
       keys: jest.fn(() => Array.from(cache.keys())),
       size: jest.fn(() => cache.size),
-    }
+    };
   },
 
   createMockDatabase: () => ({
     execute: jest.fn(),
     get: jest.fn(),
     all: jest.fn(),
-    transaction: jest.fn(callback => callback()),
+    transaction: jest.fn((callback) => callback()),
     close: jest.fn(),
   }),
 
   expectRejection: async (promise, expectedError) => {
-    await expect(promise).rejects.toThrow(expectedError)
+    await expect(promise).rejects.toThrow(expectedError);
   },
 
   expectResolution: async (promise, expectedValue) => {
-    await expect(promise).resolves.toBe(expectedValue)
+    await expect(promise).resolves.toBe(expectedValue);
   },
-}
+};
 
 process.on('unhandledRejection', (reason, promise) => {
-  console.error('Unhandled Rejection at:', promise, 'reason:', reason)
-})
+  logger.error('Unhandled Rejection at:', promise, 'reason:', reason);
+});
 
-process.on('uncaughtException', error => {
-  console.error('Uncaught Exception:', error)
-})
+process.on('uncaughtException', (error) => {
+  logger.fatal('Uncaught Exception:', error);
+});

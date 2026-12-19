@@ -27,53 +27,51 @@ project.
 
 ### Formatting
 
-We use automated tools to enforce consistent formatting:
+We use automated tools to maintain consistent code:
 
-- **ESLint**: Enforces code quality and style rules
-- **Prettier**: Handles code formatting automatically
-- **Husky**: Git hooks to ensure code quality before commits
+- **Prettier**: Installed as a development dependency. Use `npm run format` to format files and `npm run format:check` to verify formatting.
+- **ESLint**: Run with `npm run lint`. The configuration treats several safety rules as errors and several style or code-quality rules as warnings; unused-variable checking is disabled.
+- **TypeScript**: Performs static type checking with `npm run typecheck`
 
-#### Key Rules
+#### Key Practices
 
-- Use 2 spaces for indentation (no tabs)
-- Maximum line length: 120 characters
-- Use single quotes for strings
-- No semicolons at end of statements
+- Use 2 spaces for indentation
+- Follow the formatting already used in the surrounding file
+- Use const by default, let when needed, avoid var
 - Use trailing commas in multi-line objects/arrays
-- One variable declaration per line
+- One variable declaration per line where practical
 
 ```javascript
-// Good
-const userName = 'Sonic'
-const isActive = true
+/* Good Prettier will normalize this */
+const userName = 'Sonic';
+const isActive = true;
 const config = {
   prefix: '!',
   timeout: 5000,
-}
+};
 
-// Bad
-const userName = 'Sonic'
-var isActive = true
-const config = { prefix: '!', timeout: 5000 }
+/* Avoid */
+var isActive = true; // Use const/let instead
+const ub = 1000; // Use descriptive names
 ```
 
 ### Functions
 
 ```javascript
-// Good - Arrow functions for callbacks
-const getUser = async userId => {
-  return await userRepository.findById(userId)
-}
+/* Good, Arrow functions for callbacks */
+const getUser = async (userId) => {
+  return await userRepository.findById(userId);
+};
 
-// Good - Function declarations for main functions
+/* Good, Function declarations for main functions */
 function startBot() {
-  console.log('🦔 Starting Sonic Bot...')
+  console.log('🦔 Starting Sonic Bot...');
 }
 
-// Bad - Function expressions
+/* Bad, Function expressions */
 const getUser = async function (userId) {
-  return await userRepository.findById(userId)
-}
+  return await userRepository.findById(userId);
+};
 ```
 
 ## File Organization
@@ -86,42 +84,26 @@ src/
 ├── config/         # Configuration management
 ├── database/       # Database layer and migrations
 ├── commands/       # Command handlers by category
+├── services/       # Business logic services
 ├── utils/          # Utility functions
 ├── cache/          # Caching layer
-└── types/          # TypeScript definitions
+├── monitoring/     # Health checks and metrics
+├── security/       # Audit logging
+├── validation/     # Input validation
+└── assets/         # Bundled media assets
+
+types/             # Shared TypeScript declarations
 ```
 
 ### File Naming
 
-- Use kebab-case for file names: `user-repository.js`
+- Follow the naming pattern of the surrounding directory. Both kebab-case files (for example, `user-repository.js`) and compact category filenames (for example, `businesscatalog.js`) are present.
 - Use descriptive names that indicate purpose
 - Keep files focused on a single responsibility
 
 ### Module Structure
 
-```javascript
-// Good module structure
-import { container } from '../core/container.js'
-import { Logger } from '../utils/logger.js'
-
-/**
- * Brief description of what this module does
- */
-export class UserService {
-  constructor() {
-    this.logger = container.resolve('logger')
-  }
-
-  /**
-   * Method description
-   * @param {string} userId - User identifier
-   * @returns {Promise<User>} User object
-   */
-  async getUser(userId) {
-    // Implementation
-  }
-}
-```
+The project uses ES modules. Command modules are generally default-exported command objects; service and database modules export the functions or classes used by those commands. Follow the established structure of the closest related module rather than introducing a new pattern.
 
 ## Naming Conventions
 
@@ -132,15 +114,15 @@ export class UserService {
 - Avoid abbreviations unless widely understood
 
 ```javascript
-// Good
-const userBalance = 1000
-const isActiveSession = true
-const calculateTotalAmount = () => {}
+/* Good */
+const userBalance = 1000;
+const isActiveSession = true;
+const calculateTotalAmount = () => {};
 
-// Bad
-const ub = 1000
-const actSess = true
-const calc = () => {}
+/* Bad */
+const ub = 1000;
+const actSess = true;
+const calc = () => {};
 ```
 
 ### Classes
@@ -149,12 +131,12 @@ const calc = () => {}
 - Use descriptive names that represent the concept
 
 ```javascript
-// Good
+/* Good */
 class UserRepository {}
 class CommandRegistry {}
 class CacheManager {}
 
-// Bad
+/* Bad */
 class userRepo {}
 class cmdReg {}
 class cache {}
@@ -166,18 +148,18 @@ class cache {}
 - Group related constants in objects
 
 ```javascript
-// Good
+/* Good */
 const COOLDOWN_DURATIONS = {
   GLOBAL: 5000,
   WORK: 3600000,
   DAILY: 86400000,
-}
+};
 
-const MAX_MESSAGE_LENGTH = 4096
+const MAX_MESSAGE_LENGTH = 4096;
 
-// Bad
-const cooldown = 5000
-const maxLen = 4096
+/* Bad */
+const cooldown = 5000;
+const maxLen = 4096;
 ```
 
 ### Private Members
@@ -188,11 +170,11 @@ const maxLen = 4096
 ```javascript
 class UserService {
   constructor() {
-    this._cache = new Map()
+    this._cache = new Map();
   }
 
   _validateUser(user) {
-    // Private validation logic
+    /* Private validation logic */
   }
 }
 ```
@@ -201,7 +183,7 @@ class UserService {
 
 ### JSDoc Guidelines
 
-All public functions, classes, and modules should have JSDoc comments:
+Use JSDoc to document public contracts when parameter, return, or error details are not clear from the code. The project is JavaScript checked by TypeScript (`checkJs`); JSDoc types are also used to express types and connect modules.
 
 ```javascript
 /**
@@ -216,7 +198,7 @@ All public functions, classes, and modules should have JSDoc comments:
  * console.log(wealth); // 1500
  */
 async getTotalWealth(userId, options = {}) {
-  // Implementation
+  /* Implementation */
 }
 ```
 
@@ -227,39 +209,70 @@ async getTotalWealth(userId, options = {}) {
 - Use TODO/FIXME sparingly and create issues instead
 
 ```javascript
-// Good - Explains complex business logic
-// Calculate compound interest based on daily rate (APR/365)
-const dailyRate = apr / 365
+/*
+ * Good, Explains complex business logic
+ * Calculate compound interest based on daily rate (APR/365)
+ */
+const dailyRate = apr / 365;
 
-// Bad - Obvious explanation
-// Increment counter by 1
-counter++
+/*
+ * Bad, Obvious explanation
+ * Increment counter by 1
+ */
+counter++;
 ```
 
 ## Testing
 
 ### Test Structure
 
+Tests run on ESM with Jest using `node --experimental-vm-modules`.
+
 ```javascript
-// Good test structure
+/* Good test structure */
 describe('UserService', () => {
   beforeEach(() => {
-    // Setup before each test
-  })
+    /* Setup before each test */
+  });
 
   describe('getUser', () => {
     it('should return user when found', async () => {
-      const user = await userService.getUser('123')
-      expect(user.id).toBe('123')
-    })
+      const user = await userService.getUser('123');
+      expect(user.id).toBe('123');
+    });
 
     it('should return null when not found', async () => {
-      const user = await userService.getUser('999')
-      expect(user).toBeNull()
-    })
-  })
-})
+      const user = await userService.getUser('999');
+      expect(user).toBeNull();
+    });
+  });
+});
 ```
+
+**Run tests:**
+
+```bash
+npm test
+```
+
+`npm test` runs the full Jest suite without collecting coverage and exits after
+the test process completes. `npm run test:coverage` collects coverage and enforces
+the thresholds configured in Jest: 15% branches, 25% functions, 20% lines and
+20% statements globally; 25% for each metric in `src/core/`; and 30% for each
+metric in `src/database/`.
+
+Jest 29 is pinned for portable module resolution on Windows and Linux. Sticker
+conversion tests that require `ffmpeg` are skipped when it is not available on
+`PATH`.
+
+```bash
+npm run lint
+npm run test:coverage
+```
+
+Run `npm run lint` before submitting changes. Resolve lint errors and review
+warnings that are relevant to the change; the configuration intentionally
+allows some warnings.
 
 ### Test Naming
 
@@ -269,9 +282,8 @@ describe('UserService', () => {
 
 ### Coverage Requirements
 
-- Aim for >80% code coverage
-- Critical paths should have >95% coverage
-- All public APIs must be tested
+- Keep the configured thresholds passing: 15% branches, 25% functions, 20% lines and 20% statements globally; 25% for each metric in `src/core/`; and 30% for each metric in `src/database/`.
+- Add or update tests for changed behavior, especially public command, service and database behavior.
 
 ## Git Workflow
 
@@ -284,37 +296,42 @@ describe('UserService', () => {
 
 ### Commit Messages
 
-Follow conventional commits format:
+Write commits with one coherent intent. Use an imperative subject and explain
+the why, not just the what.
+
+**Format:**
 
 ```
-type(scope): description
+Imperative verb plus a precise object
 
-[optional body]
-
-[optional footer]
+Optional body explaining problem, solution and tradeoffs.
 ```
 
-Types:
+**Examples:**
 
-- `feat`: New feature
-- `fix`: Bug fix
+```
+Add daily reward system to economy commands
+
+Resolve token expiration in session rotation
+
+Update installation instructions in README
+
+Centralize connection pooling in database layer
+```
+
+**Scope guidance (optional):**
+
+- `economy`: Economy system (balance, work, rewards, inventory)
+- `gambling`: Gambling commands (coinflip, dice, slots, blackjack)
+- `group`: Group management (admin, participants, settings)
+- `commands`: Command infrastructure and registry
+- `database`: Database, repositories, migrations
+- `cache`: Caching and session management
+- `config`: Configuration and environment
 - `docs`: Documentation
-- `style`: Code style (formatting, etc.)
-- `refactor`: Code refactoring
-- `test`: Adding or updating tests
-- `chore`: Maintenance tasks
 
-Examples:
-
-```
-feat(economy): add daily reward system
-
-fix(auth): resolve token expiration issue
-
-docs(readme): update installation instructions
-
-refactor(database): implement connection pooling
-```
+Focus on clarity and explaining intent. Scopes help organize history but
+are not required.
 
 ## Security
 
@@ -325,13 +342,13 @@ refactor(database): implement connection pooling
 - Sanitize data before database operations
 
 ```javascript
-// Good - Validate input
+/* Good, Validate input */
 if (!userId || typeof userId !== 'string') {
-  throw new ValidationError('userId', userId, 'must be non-empty string')
+  throw new ValidationError('userId', userId, 'must be non-empty string');
 }
 
-// Bad - No validation
-const user = await getUser(userId)
+/* Bad, No validation */
+const user = await getUser(userId);
 ```
 
 ### Error Handling
@@ -341,7 +358,7 @@ const user = await getUser(userId)
 - Log errors with context but not sensitive data
 
 ```javascript
-// Good
+/* Good */
 try {
   await processPayment(userId, amount);
 } catch (error) {
@@ -354,7 +371,7 @@ try {
   throw new PaymentError('Payment processing failed');
 }
 
-// Bad - Exposes sensitive data
+/* Bad, Exposes sensitive data */
 catch (error) {
   throw new Error(`Failed for ${userId} with card ${creditCard}`);
 }
@@ -376,19 +393,19 @@ catch (error) {
 - Cache frequently accessed data
 
 ```javascript
-// Good - Use transaction and caching
+/* Good, Use transaction and caching */
 const result = await db.transaction(async () => {
-  await updateUserBalance(userId, -amount)
-  await updateUserBalance(recipientId, amount)
-  await logTransaction(userId, recipientId, amount)
-})
+  await updateUserBalance(userId, -amount);
+  await updateUserBalance(recipientId, amount);
+  await logTransaction(userId, recipientId, amount);
+});
 
-await cache.invalidate(`user:${userId}`)
+await cache.invalidate(`user:${userId}`);
 
-// Bad - No transaction or caching
-await updateUserBalance(userId, -amount)
-await updateUserBalance(recipientId, amount)
-await logTransaction(userId, recipientId, amount)
+/* Bad, No transaction or caching */
+await updateUserBalance(userId, -amount);
+await updateUserBalance(recipientId, amount);
+await logTransaction(userId, recipientId, amount);
 ```
 
 ### Async Operations
@@ -398,25 +415,25 @@ await logTransaction(userId, recipientId, amount)
 - Implement timeouts for external calls
 
 ```javascript
-// Good
+/* Good */
 async function fetchUserData(userId) {
   try {
     const response = await fetch(`/api/users/${userId}`, {
       signal: AbortSignal.timeout(5000),
-    })
-    return await response.json()
+    });
+    return await response.json();
   } catch (error) {
     if (error.name === 'AbortError') {
-      throw new TimeoutError('User data fetch timeout')
+      throw new TimeoutError('User data fetch timeout');
     }
-    throw error
+    throw error;
   }
 }
 
-// Bad - No error handling or timeout
+/* Bad, No error handling or timeout */
 async function fetchUserData(userId) {
-  const response = await fetch(`/api/users/${userId}`)
-  return await response.json()
+  const response = await fetch(`/api/users/${userId}`);
+  return await response.json();
 }
 ```
 
@@ -434,7 +451,7 @@ async function fetchUserData(userId) {
 ### Review Process
 
 1. Create pull request with clear description
-2. Request review from at least one team member
+2. Request review according to the repository's contribution and hosting policies
 3. Address all feedback before merge
 4. Ensure all tests pass
 5. Update documentation if needed
@@ -447,26 +464,39 @@ async function fetchUserData(userId) {
 4. Create a feature branch: `git checkout -b feature/your-feature`
 5. Make your changes
 6. Run tests: `npm test`
-7. Run linting: `npm run lint`
-8. Commit changes: `git commit -m "feat: add new feature"`
-9. Push to your fork: `git push origin feature/your-feature`
-10. Create pull request
+7. Run lint: `npm run lint`
+8. Check formatting: `npm run format:check`
+9. Type-check: `npm run typecheck`
+10. Commit changes with a clear message explaining the intent
+11. Push to your fork: `git push origin feature/your-feature`
+12. Create pull request
 
 ## Tools and Configuration
 
 ### Required Tools
 
-- **Node.js**: Latest LTS version
+- **Node.js**: 22.17+
 - **npm**: Latest version
 - **Git**: Latest version
 
 ### Development Tools
 
-- **ESLint**: Code linting and quality
-- **Prettier**: Code formatting
-- **Husky**: Git hooks
-- **Jest**: Testing framework
-- **TypeScript**: Type checking (optional but recommended)
+- **ESLint**: Code linting; some rules are errors and others are warnings
+- **Prettier**: Formatting tool installed with the project's development dependencies
+- **Jest**: Testing framework (runs on ESM with `node --experimental-vm-modules`)
+- **TypeScript**: Type checking via `tsc --noEmit -p jsconfig.json`
+
+### Available Scripts
+
+```bash
+npm start           # Start the bot
+npm test            # Run tests
+npm run test:coverage # Run tests with coverage thresholds
+npm run lint        # Lint the project
+npm run format      # Format all files with Prettier
+npm run format:check # Check formatting without making changes
+npm run typecheck   # Run TypeScript type checking
+```
 
 ### IDE Configuration
 
@@ -474,9 +504,7 @@ Recommended extensions for VS Code:
 
 - ESLint extension
 - Prettier extension
-- TypeScript extension
 - GitLens
-- Thunder Client (for API testing)
 
 ## Questions?
 
@@ -490,3 +518,11 @@ aspect, please:
 Remember: These guidelines are meant to improve code quality and
 maintainability. Use your judgment and suggest improvements to these standards
 as needed.
+
+## TypeScript and JavaScript types
+
+Do not introduce explicit `any` types in TypeScript or JSDoc. Prefer a concrete
+domain type when the shape is known. When a value is genuinely untrusted or
+dynamic, use `unknown` and validate or narrow it before accessing its members.
+Avoid replacing `any` with `unknown` without updating the surrounding code to
+perform the required checks.

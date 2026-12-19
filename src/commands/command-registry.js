@@ -2,77 +2,127 @@
  * Command Registry with Lazy Loading and Caching
  * Provides efficient command management with on-demand loading
  */
-import { readdir } from 'fs/promises'
-import { dirname, join } from 'path'
-import { fileURLToPath } from 'url'
-import { container } from '../core/container.js'
-import { CommandError } from '../core/errors.js'
+import { readdir } from 'fs/promises';
+import { watch } from 'fs';
+import { dirname, join } from 'path';
+import { fileURLToPath, pathToFileURL } from 'url';
+import { container } from '../core/container.js';
+import { CommandError } from '../core/errors.js';
+import { getErrorMessage } from '../utils/error-message.js';
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
+const __dirname = dirname(fileURLToPath(import.meta.url));
+
+/**
+ * @typedef {import('../../types/index.js').Command} RegisteredCommand
+ */
+
+/**
+ * @param {unknown} value
+ * @returns {value is RegisteredCommand}
+ */
+const isCommand = (value) =>
+  value !== null &&
+  typeof value === 'object' &&
+  (() => {
+    const command = /** @type {Record<string, unknown>} */ (value);
+    return (
+      Array.isArray(command['cmd']) &&
+      command['cmd'].every((alias) => typeof alias === 'string') &&
+      typeof command['run'] === 'function'
+    );
+  })();
+
+/** @param {unknown} exports @returns {RegisteredCommand[]} */
+const getCommandList = (exports) => {
+  if (Array.isArray(exports)) return exports.filter(isCommand);
+  if (isCommand(exports)) return [exports];
+  if (exports !== null && typeof exports === 'object') {
+    return Object.values(exports).filter(isCommand);
+  }
+  return [];
+};
+
+/** @param {RegisteredCommand} command */
+const isDebugCommand = (command) => command?.debug === true;
+
+const areDebugCommandsEnabled = () =>
+  container.resolve('configManager').isFeatureEnabled('enableDebugCommands');
 
 /**
  * Command metadata
  */
 class CommandMetadata {
+  /**
+   * @param {string} category
+   * @param {string} fileName
+   * @param {string} modulePath
+   */
   constructor(category, fileName, modulePath) {
-    this.category = category
-    this.fileName = fileName
-    this.modulePath = modulePath
-    this.loaded = false
-    this.commands = null
-    this.loadTime = 0
-    this.accessCount = 0
-    this.lastAccessed = null
+    this.category = category;
+    this.fileName = fileName;
+    this.modulePath = modulePath;
+    this.loaded = false;
+    /** @type {Map<string, RegisteredCommand>|null} */
+    this.commands = null;
+    this.loadTime = 0;
+    this.accessCount = 0;
+    this.lastAccessed = null;
   }
 
   async load() {
-    if (this.loaded) {
-      this.accessCount++
-      this.lastAccessed = Date.now()
-      return this.commands
+    if (this.loaded && this.commands) {
+      this.accessCount++;
+      this.lastAccessed = Date.now();
+      return this.commands;
     }
 
-    const startTime = Date.now()
+    const startTime = Date.now();
 
     try {
-      const module = await import(this.modulePath)
-      const exports = module.default || module
+      const module = await import(this.modulePath);
+      const exports = module.default || module;
 
-      this.commands = new Map()
+      const commands = new Map();
 
-      // Handle both object exports and array exports
-      const commandList = Array.isArray(exports) ? exports : Object.values(exports)
+      const commandList = getCommandList(exports);
 
       for (const cmd of commandList) {
-        if (!cmd?.cmd || !cmd?.run) continue
+        if (!cmd?.cmd || !cmd?.run || (isDebugCommand(cmd) && !areDebugCommandsEnabled())) {
+          continue;
+        }
 
         for (const alias of cmd.cmd) {
-          this.commands.set(alias.toLowerCase(), {
+          commands.set(alias.toLowerCase(), {
             ...cmd,
             category: this.category,
             fileName: this.fileName,
             loadedAt: Date.now(),
-          })
+          });
         }
       }
 
-      this.loaded = true
-      this.loadTime = Date.now() - startTime
-      this.accessCount = 1
-      this.lastAccessed = Date.now()
+      this.commands = commands;
+      this.loaded = true;
+      this.loadTime = Date.now() - startTime;
+      this.accessCount = 1;
+      this.lastAccessed = Date.now();
 
-      return this.commands
+      return commands;
     } catch (error) {
-      throw new CommandError(`Failed to load command module ${this.modulePath}: ${error.message}`, null, {
-        modulePath: this.modulePath,
-        category: this.category,
-      })
+      throw new CommandError(
+        `Failed to load command module ${this.modulePath}: ${getErrorMessage(error)}`,
+        null,
+        {
+          modulePath: this.modulePath,
+          category: this.category,
+        },
+      );
     }
   }
 
   unload() {
-    this.loaded = false
-    this.commands = null
+    this.loaded = false;
+    this.commands = null;
   }
 
   getStats() {
@@ -84,227 +134,326 @@ class CommandMetadata {
       accessCount: this.accessCount,
       lastAccessed: this.lastAccessed,
       commandCount: this.commands ? this.commands.size : 0,
-    }
+    };
   }
 }
 
-/**
- * Command Registry
- */
 export class CommandRegistry {
   constructor() {
-    this.metadata = new Map() // category -> Map<fileName, CommandMetadata>
-    this.commands = new Map() // commandName -> CommandMetadata
-    this.logger = null
-    this.cache = null
-    this.commandsPath = __dirname
-    this.initialized = false
+    /** @type {Map<string, Map<string, CommandMetadata>>} */
+    this.metadata = new Map();
+    /** @type {Map<string, CommandMetadata>} */
+    this.commands = new Map();
+    this.logger = null;
+    this.cache = null;
+    this.commandsPath = __dirname;
+    this.initialized = false;
+    /** @type {import('fs').FSWatcher[]} */
+    this.watchers = [];
+    /** @type {NodeJS.Timeout|null} */
+    this.reloadTimer = null;
+    this.reloading = false;
+    this.pendingChanges = new Set();
   }
 
-  /**
-   * Initialize command registry
-   */
   async initialize() {
-    this.logger = container.resolve('logger')
-    this.cache = container.resolve('cache')
+    this.logger = container.resolve('logger');
+    this.cache = container.resolve('cache');
 
-    await this.discoverCommands()
+    await this.discoverCommands();
 
-    this.initialized = true
+    this.initialized = true;
     this.logger.info('Command registry initialized', {
       categories: this.metadata.size,
       totalFiles: Array.from(this.metadata.values()).reduce((sum, cat) => sum + cat.size, 0),
-    })
+    });
+
+    if (container.resolve('configManager').get('enableHotReload')) {
+      this.startHotReload();
+    }
   }
 
-  /**
-   * Discover command files
-   */
-  async discoverCommands() {
-    const folders = await readdir(this.commandsPath, { withFileTypes: true })
+  /** @param {{ cacheBust?: boolean; changedFiles?: string[] }} [options] */
+  async discoverCommands({ cacheBust = false, changedFiles = [] } = {}) {
+    const folders = await readdir(this.commandsPath, { withFileTypes: true });
+    const nextMetadata = new Map();
+    const nextCommands = new Map();
 
-    for (const folder of folders.filter(f => f.isDirectory())) {
-      const categoryPath = join(this.commandsPath, folder.name)
-      const categoryMetadata = new Map()
+    for (const folder of folders.filter((f) => f.isDirectory())) {
+      const categoryPath = join(this.commandsPath, folder.name);
+      const categoryMetadata = new Map();
 
       try {
-        const files = await readdir(categoryPath)
-        const jsFiles = files.filter(file => file.endsWith('.js') && file !== 'index.js')
+        const files = await readdir(categoryPath);
+        const jsFiles = files.filter((file) => file.endsWith('.js') && file !== 'index.js');
 
         for (const file of jsFiles) {
-          const fileName = file.slice(0, -3) // Remove .js extension
-          const modulePath = join(categoryPath, file)
-          const metadata = new CommandMetadata(folder.name, fileName, modulePath)
+          const fileName = file.slice(0, -3);
+          const moduleUrl = pathToFileURL(join(categoryPath, file)).href;
+          const moduleUrlWithCacheBust = new URL(moduleUrl);
+          if (cacheBust) {
+            moduleUrlWithCacheBust.searchParams.set('hotReload', `${Date.now()}-${Math.random()}`);
+          }
+          const modulePath = moduleUrlWithCacheBust.href;
+          const metadata = new CommandMetadata(folder.name, fileName, modulePath);
 
-          categoryMetadata.set(fileName, metadata)
+          categoryMetadata.set(fileName, metadata);
 
-          // Pre-register command aliases for quick lookup
-          await this.preRegisterCommands(metadata)
+          const aliases = await this.preRegisterCommands(metadata);
+          for (const alias of aliases) nextCommands.set(alias, metadata);
         }
 
-        this.metadata.set(folder.name, categoryMetadata)
-        this.logger.debug(`Discovered category: ${folder.name}`, { fileCount: jsFiles.length })
+        nextMetadata.set(folder.name, categoryMetadata);
       } catch (error) {
-        this.logger.error(`Failed to discover commands in ${folder.name}:`, error)
+        this.logger.error(`Failed to discover commands in ${folder.name}:`, error);
       }
+    }
+
+    const added = [...nextCommands.keys()].filter((name) => !this.commands.has(name));
+    const deleted = [...this.commands.keys()].filter((name) => !nextCommands.has(name));
+    const changedNames = new Set(
+      changedFiles.map((file) => file.split(/[\\/]/).pop()?.replace(/\.js$/, '')),
+    );
+    const updated = [...nextCommands.entries()]
+      .filter(([name, metadata]) => this.commands.has(name) && changedNames.has(metadata.fileName))
+      .map(([name]) => name);
+
+    this.metadata = nextMetadata;
+    this.commands = nextCommands;
+
+    if (cacheBust) {
+      this.logger.info('Command registry hot reload complete', {
+        categories: this.metadata.size,
+        totalFiles: Array.from(this.metadata.values()).reduce((sum, cat) => sum + cat.size, 0),
+        added,
+        updated,
+        deleted,
+        changedFiles,
+      });
     }
   }
 
   /**
    * Pre-register command aliases without loading the module
+   * @param {CommandMetadata} metadata
+   * @returns {Promise<string[]>}
    */
   async preRegisterCommands(metadata) {
+    const aliases = [];
     try {
-      // Read file content to extract command names without importing
-      const fs = await import('fs')
-      const content = fs.readFileSync(metadata.modulePath, 'utf-8')
+      const module = await import(metadata.modulePath);
+      const exports = module.default || module;
+      const commandList = getCommandList(exports);
 
-      // Simple regex to find cmd arrays
-      const cmdMatches = content.match(/cmd:\s*\[([^\]]*)\]/g)
+      for (const cmd of commandList) {
+        if (!cmd?.cmd || !cmd?.run || (isDebugCommand(cmd) && !areDebugCommandsEnabled())) {
+          continue;
+        }
 
-      if (cmdMatches) {
-        for (const match of cmdMatches) {
-          const aliases = match
-            .replace(/cmd:\s*\[|\]/g, '')
-            .split(',')
-            .map(alias => alias.trim().replace(/['"]/g, '').toLowerCase())
-            .filter(alias => alias.length > 0)
-
-          for (const alias of aliases) {
-            this.commands.set(alias, metadata)
-          }
+        for (const alias of cmd.cmd) {
+          aliases.push(alias.toLowerCase());
         }
       }
     } catch (error) {
-      // If pre-registration fails, we'll load the module when needed
-      this.logger.debug(`Pre-registration failed for ${metadata.fileName}:`, error.message)
+      this.logger.debug(
+        `Pre-registration failed for ${metadata.fileName}:`,
+        getErrorMessage(error),
+      );
+    }
+    return aliases;
+  }
+
+  startHotReload() {
+    if (this.watchers.length) return;
+
+    /** @param {string} eventType @param {string|Buffer|null} fileName @param {string} source */
+    const reload = (eventType, fileName, source) => {
+      if (fileName && !String(fileName).endsWith('.js')) return;
+      this.pendingChanges.add(fileName ? `${source}/${String(fileName)}` : source);
+      this.logger.info('Command source change detected', {
+        eventType,
+        file: fileName ? String(fileName) : null,
+        source,
+      });
+      clearTimeout(this.reloadTimer ?? undefined);
+      this.reloadTimer = setTimeout(() => this.reloadCommands(), 100);
+    };
+
+    this.watchers.push(
+      watch(this.commandsPath, (eventType, fileName) => reload(eventType, fileName, 'root')),
+    );
+
+    for (const category of this.metadata.keys()) {
+      const categoryPath = join(this.commandsPath, category);
+      this.watchers.push(
+        watch(categoryPath, (eventType, fileName) => reload(eventType, fileName, category)),
+      );
+    }
+
+    this.logger.info('Command hot reload enabled', {
+      environment: container.resolve('configManager').get('environment'),
+      categories: this.metadata.size,
+    });
+  }
+
+  async reloadCommands() {
+    if (this.reloading) return;
+    this.reloading = true;
+    const changedFiles = [...this.pendingChanges];
+    this.pendingChanges.clear();
+    try {
+      await this.discoverCommands({ cacheBust: true, changedFiles });
+    } catch (error) {
+      this.logger.error('Command registry hot reload failed', getErrorMessage(error));
+    } finally {
+      this.reloading = false;
     }
   }
 
   /**
    * Get command by name/alias
+   * @param {string} commandName
    */
   async get(commandName) {
     if (!this.initialized) {
-      throw new CommandError('Command registry not initialized')
+      throw new CommandError('Command registry not initialized');
     }
 
-    const metadata = this.commands.get(commandName?.toLowerCase())
+    const metadata = this.commands.get(commandName?.toLowerCase());
 
     if (!metadata) {
-      return null
+      return null;
     }
 
     // Load command if not already loaded
-    const commands = await metadata.load()
+    const commands = await metadata.load();
 
-    return commands.get(commandName?.toLowerCase())
+    return commands.get(commandName?.toLowerCase());
   }
 
   /**
    * Get all loaded commands
    */
   async getAllLoaded() {
-    const allCommands = new Map()
+    const allCommands = new Map();
 
     for (const metadata of this.commands.values()) {
       if (metadata.loaded && metadata.commands) {
         for (const [name, command] of metadata.commands) {
-          allCommands.set(name, command)
+          allCommands.set(name, command);
         }
       }
     }
 
-    return allCommands
+    return allCommands;
   }
 
   /**
    * Get commands by category
+   * @param {string} category
    */
   async getByCategory(category) {
-    const categoryMetadata = this.metadata.get(category)
+    const categoryMetadata = this.metadata.get(category);
 
     if (!categoryMetadata) {
-      return new Map()
+      return new Map();
     }
 
-    const categoryCommands = new Map()
+    const categoryCommands = new Map();
 
     for (const metadata of categoryMetadata.values()) {
-      const commands = await metadata.load()
+      const commands = await metadata.load();
 
       for (const [name, command] of commands) {
-        categoryCommands.set(name, command)
+        categoryCommands.set(name, command);
       }
     }
 
-    return categoryCommands
+    return categoryCommands;
   }
 
   /**
    * Search commands
+   * @param {string} query
+   * @param {import('../../types/index.js').SearchCommandOptions} [options]
    */
   async search(query, options = {}) {
-    const { includeCategory = false, includeDescription = false, limit = 50 } = options
-    const results = []
-    const lowerQuery = query.toLowerCase()
+    const { includeCategory = false, includeDescription = false, limit = 50 } = options;
+    /** @type {{ name: string, category?: string, fileName?: string, description?: string }[]} */
+    const results = [];
+    const lowerQuery = query.toLowerCase();
 
     for (const [commandName, metadata] of this.commands) {
       if (commandName.includes(lowerQuery)) {
-        results.push({
-          name: commandName,
-          category: metadata.category,
-          fileName: metadata.fileName,
-        })
+        /** @type {{ name: string, category?: string, fileName?: string, description?: string }} */
+        const entry = { name: commandName };
+
+        if (includeCategory) {
+          entry.category = metadata.category;
+          entry.fileName = metadata.fileName;
+        }
+
+        if (includeDescription) {
+          const commands = await metadata.load();
+          const command = commands.get(commandName);
+          if (command?.desc) {
+            entry.description = command.desc;
+          }
+        }
+
+        results.push(entry);
       }
     }
 
-    return results.slice(0, limit)
+    return results.slice(0, limit);
   }
 
   /**
    * Load category
+   * @param {string} category
    */
   async loadCategory(category) {
-    const categoryMetadata = this.metadata.get(category)
+    const categoryMetadata = this.metadata.get(category);
 
     if (!categoryMetadata) {
-      throw new CommandError(`Category not found: ${category}`)
+      throw new CommandError(`Category not found: ${category}`);
     }
 
-    const results = []
+    const results = [];
 
     for (const metadata of categoryMetadata.values()) {
-      await metadata.load()
-      results.push(metadata.getStats())
+      await metadata.load();
+      results.push(metadata.getStats());
     }
 
-    return results
+    return results;
   }
 
   /**
    * Unload category
+   * @param {string} category
    */
   async unloadCategory(category) {
-    const categoryMetadata = this.metadata.get(category)
+    const categoryMetadata = this.metadata.get(category);
 
     if (!categoryMetadata) {
-      throw new CommandError(`Category not found: ${category}`)
+      throw new CommandError(`Category not found: ${category}`);
     }
 
     for (const metadata of categoryMetadata.values()) {
-      metadata.unload()
+      metadata.unload();
     }
 
-    this.logger.info(`Unloaded category: ${category}`)
+    this.logger.info(`Unloaded category: ${category}`);
   }
 
   /**
    * Reload category
+   * @param {string} category
    */
   async reloadCategory(category) {
-    await this.unloadCategory(category)
-    await this.loadCategory(category)
+    await this.unloadCategory(category);
+    await this.loadCategory(category);
   }
 
   /**
@@ -317,8 +466,9 @@ export class CommandRegistry {
       loadedFiles: 0,
       totalCommands: this.commands.size,
       loadedCommands: 0,
-      categories: {},
-    }
+      categoryBreakdown:
+        /** @type {Record<string, { files: number, loadedFiles: number, commands: number, loadedCommands: number, totalLoadTime: number, totalAccessCount: number }>} */ ({}),
+    };
 
     for (const [categoryName, categoryMetadata] of this.metadata) {
       const categoryStats = {
@@ -328,53 +478,53 @@ export class CommandRegistry {
         loadedCommands: 0,
         totalLoadTime: 0,
         totalAccessCount: 0,
-      }
+      };
 
       for (const metadata of categoryMetadata.values()) {
-        stats.totalFiles++
-        categoryStats.files++
+        stats.totalFiles++;
 
         if (metadata.loaded) {
-          stats.loadedFiles++
-          categoryStats.loadedFiles++
-          stats.loadedCommands += metadata.commands ? metadata.commands.size : 0
-          categoryStats.loadedCommands += metadata.commands ? metadata.commands.size : 0
+          stats.loadedFiles++;
+          categoryStats.loadedFiles++;
+          stats.loadedCommands += metadata.commands ? metadata.commands.size : 0;
+          categoryStats.loadedCommands += metadata.commands ? metadata.commands.size : 0;
         }
 
-        categoryStats.totalLoadTime += metadata.loadTime
-        categoryStats.totalAccessCount += metadata.accessCount
+        categoryStats.totalLoadTime += metadata.loadTime;
+        categoryStats.totalAccessCount += metadata.accessCount;
       }
 
-      stats.categories[categoryName] = categoryStats
+      stats.categoryBreakdown[categoryName] = categoryStats;
     }
 
-    return stats
+    return stats;
   }
 
   /**
    * Get detailed statistics for all commands
    */
   getDetailedStats() {
-    const detailed = []
+    const detailed = [];
 
     for (const [categoryName, categoryMetadata] of this.metadata) {
       for (const metadata of categoryMetadata.values()) {
-        detailed.push(metadata.getStats())
+        detailed.push({ categoryName, ...metadata.getStats() });
       }
     }
 
-    return detailed
+    return detailed;
   }
 
   /**
    * Clear cache for specific command
+   * @param {string} commandName
    */
   async clearCommandCache(commandName) {
-    const metadata = this.commands.get(commandName?.toLowerCase())
+    const metadata = this.commands.get(commandName?.toLowerCase());
 
     if (metadata) {
-      metadata.unload()
-      this.logger.debug(`Cleared cache for command: ${commandName}`)
+      metadata.unload();
+      this.logger.debug(`Cleared cache for command: ${commandName}`);
     }
   }
 
@@ -383,17 +533,18 @@ export class CommandRegistry {
    */
   async clearAllCaches() {
     for (const metadata of this.commands.values()) {
-      metadata.unload()
+      metadata.unload();
     }
 
-    this.logger.info('Cleared all command caches')
+    this.logger.info('Cleared all command caches');
   }
 
   /**
    * Get hot commands (frequently accessed)
+   * @param {number} [threshold]
    */
   getHotCommands(threshold = 10) {
-    const hot = []
+    const hot = [];
 
     for (const metadata of this.commands.values()) {
       if (metadata.accessCount >= threshold) {
@@ -403,18 +554,19 @@ export class CommandRegistry {
           accessCount: metadata.accessCount,
           lastAccessed: metadata.lastAccessed,
           loadTime: metadata.loadTime,
-        })
+        });
       }
     }
 
-    return hot.sort((a, b) => b.accessCount - a.accessCount)
+    return hot.sort((a, b) => b.accessCount - a.accessCount);
   }
 
   /**
    * Get cold commands (rarely accessed)
+   * @param {number} [threshold]
    */
   getColdCommands(threshold = 1) {
-    const cold = []
+    const cold = [];
 
     for (const metadata of this.commands.values()) {
       if (metadata.accessCount <= threshold) {
@@ -424,39 +576,43 @@ export class CommandRegistry {
           accessCount: metadata.accessCount,
           lastAccessed: metadata.lastAccessed,
           loaded: metadata.loaded,
-        })
+        });
       }
     }
 
-    return cold.sort((a, b) => a.accessCount - b.accessCount)
+    return cold.sort((a, b) => a.accessCount - b.accessCount);
   }
 
   /**
    * Validate command structure
    */
   async validateCommands() {
-    const issues = []
+    const issues = [];
 
     for (const [categoryName, categoryMetadata] of this.metadata) {
       for (const metadata of categoryMetadata.values()) {
         try {
-          const commands = await metadata.load()
+          const commands = await metadata.load();
 
           for (const [name, command] of commands) {
             if (!command.cmd || !Array.isArray(command.cmd)) {
-              issues.push(`Invalid cmd array in ${categoryName}/${metadata.fileName}/${name}`)
+              issues.push(`Invalid cmd array in ${categoryName}/${metadata.fileName}/${name}`);
             }
 
             if (!command.run || typeof command.run !== 'function') {
-              issues.push(`Missing or invalid run function in ${categoryName}/${metadata.fileName}/${name}`)
+              issues.push(
+                `Missing or invalid run function in ${categoryName}/${metadata.fileName}/${name}`,
+              );
             }
 
             if (!command.desc) {
-              issues.push(`Missing description in ${categoryName}/${metadata.fileName}/${name}`)
+              issues.push(`Missing description in ${categoryName}/${metadata.fileName}/${name}`);
             }
           }
         } catch (error) {
-          issues.push(`Failed to load ${categoryName}/${metadata.fileName}: ${error.message}`)
+          issues.push(
+            `Failed to load ${categoryName}/${metadata.fileName}: ${getErrorMessage(error)}`,
+          );
         }
       }
     }
@@ -464,9 +620,9 @@ export class CommandRegistry {
     return {
       valid: issues.length === 0,
       issues,
-    }
+    };
   }
 }
 
 // Register as singleton
-container.singleton('commandRegistry', () => new CommandRegistry())
+container.singleton('commandRegistry', () => new CommandRegistry());

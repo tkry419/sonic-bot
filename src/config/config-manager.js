@@ -1,7 +1,11 @@
-import { readFileSync, existsSync } from 'fs'
-import { resolve } from 'path'
-import { container } from '../core/container.js'
+import { readFileSync, existsSync } from 'fs';
+import { resolve } from 'path';
+import { container } from '../core/container.js';
 
+/** @typedef {import('../../types/index.d.ts').ValidationRule} ValidationRule */
+/** @typedef {import('../../types/index.d.ts').ValidationSchema} ValidationSchema */
+
+/** @type {ValidationSchema} */
 const CONFIG_SCHEMA = {
   prefix: {
     type: 'string',
@@ -13,7 +17,7 @@ const CONFIG_SCHEMA = {
   ownerNumber: {
     type: 'string',
     required: false,
-    pattern: /^[0-9]+$/,
+    pattern: /^[0-9+,\s]+$/,
   },
   botName: {
     type: 'string',
@@ -26,7 +30,7 @@ const CONFIG_SCHEMA = {
     type: 'string',
     required: true,
     pattern: /^\d+\.\d+\.\d+$/,
-    default: '1.0.0',
+    default: '4.5.2',
   },
   authDir: {
     type: 'string',
@@ -45,7 +49,7 @@ const CONFIG_SCHEMA = {
     enum: ['fatal', 'error', 'warn', 'info', 'debug', 'trace'],
     default: 'info',
   },
-}
+};
 
 export const CONSTANTS = Object.freeze({
   DB_CONNECTION_TIMEOUT: 30000,
@@ -75,18 +79,18 @@ export const CONSTANTS = Object.freeze({
 
   RATE_LIMIT_WINDOW: 60000, // 1 minute
   RATE_LIMIT_MAX_REQUESTS: 30,
-})
+});
 
 const ENVIRONMENT_CONFIGS = {
   development: {
     logLevel: 'debug',
-    dbPath: './data/sonic_dev.db',
+    dbPath: './src/data/sonic_dev.db',
     enableDebugCommands: true,
-    enableHotReload: false,
+    enableHotReload: true,
   },
   production: {
     logLevel: 'info',
-    dbPath: './data/sonic.db',
+    dbPath: './src/data/sonic_database.db',
     enableDebugCommands: false,
     enableHotReload: false,
   },
@@ -96,134 +100,193 @@ const ENVIRONMENT_CONFIGS = {
     enableDebugCommands: true,
     enableHotReload: false,
   },
-}
+};
+
+/**
+ * @param {string} [environment]
+ */
+export const getEnvironmentProfile = (environment = process.env['NODE_ENV'] || 'production') => {
+  if (!(environment in ENVIRONMENT_CONFIGS)) {
+    throw new Error(`Invalid NODE_ENV: ${environment}`);
+  }
+
+  return {
+    environment,
+    ...ENVIRONMENT_CONFIGS[/** @type {keyof typeof ENVIRONMENT_CONFIGS} */ (environment)],
+  };
+};
 
 class ConfigValidator {
+  /**
+   * @param {Record<string, unknown>} config
+   * @param {ValidationSchema} [schema]
+   */
   static validate(config, schema = CONFIG_SCHEMA) {
-    const errors = []
-    const validated = {}
+    const errors = [];
+    /** @type {Record<string, unknown>} */
+    const validated = {};
 
     for (const [key, rules] of Object.entries(schema)) {
-      const value = config[key]
+      const value = config[key];
+      const finalValue =
+        value !== undefined && value !== null
+          ? value
+          : 'default' in rules
+            ? rules.default
+            : undefined;
 
-      if (rules.required && (value === undefined || value === null)) {
-        errors.push(`Missing required field: ${key}`)
-        continue
+      if ('required' in rules && rules.required && finalValue === undefined) {
+        errors.push(`Missing required field: ${key}`);
+        continue;
       }
 
-      const finalValue = value !== undefined ? value : rules.default
-
-      if (finalValue !== undefined && rules.type && typeof finalValue !== rules.type) {
-        errors.push(`Invalid type for ${key}: expected ${rules.type}, got ${typeof finalValue}`)
-        continue
+      if (
+        finalValue !== undefined &&
+        'type' in rules &&
+        rules.type &&
+        typeof finalValue !== rules.type
+      ) {
+        errors.push(`Invalid type for ${key}: expected ${rules.type}, got ${typeof finalValue}`);
+        continue;
       }
 
       if (typeof finalValue === 'string') {
-        if (rules.minLength && finalValue.length < rules.minLength) {
-          errors.push(`${key} must be at least ${rules.minLength} characters`)
-          continue
+        if ('minLength' in rules && rules.minLength && finalValue.length < rules.minLength) {
+          errors.push(`${key} must be at least ${rules.minLength} characters`);
+          continue;
         }
-        if (rules.maxLength && finalValue.length > rules.maxLength) {
-          errors.push(`${key} must be at most ${rules.maxLength} characters`)
-          continue
+        if ('maxLength' in rules && rules.maxLength && finalValue.length > rules.maxLength) {
+          errors.push(`${key} must be at most ${rules.maxLength} characters`);
+          continue;
         }
-        if (rules.pattern && !rules.pattern.test(finalValue)) {
-          errors.push(`Invalid format for ${key}`)
-          continue
+        if ('pattern' in rules && rules.pattern && !rules.pattern.test(finalValue)) {
+          errors.push(`Invalid format for ${key}`);
+          continue;
         }
-        if (rules.enum && !rules.enum.includes(finalValue)) {
-          errors.push(`${key} must be one of: ${rules.enum.join(', ')}`)
-          continue
+        if ('enum' in rules && rules.enum && !rules.enum.includes(finalValue)) {
+          errors.push(`${key} must be one of: ${rules.enum.join(', ')}`);
+          continue;
         }
       }
 
-      validated[key] = finalValue
+      validated[key] = finalValue;
     }
 
-    return { valid: errors.length === 0, errors, config: validated }
+    return { valid: errors.length === 0, errors, config: validated };
   }
 }
 
 export class ConfigManager {
   constructor() {
-    this.config = null
-    this.envConfig = null
-    this.logger = null
+    /** @type {Record<string, unknown>|null} */
+    this.config = null;
+    /** @type {Record<string, unknown>|null} */
+    this.envConfig = null;
+    /** @type {typeof import('../utils/logger.js').default|null} */
+    this.logger = null;
   }
 
   async initialize() {
-    this.logger = container.resolve('logger')
+    const logger = /** @type {typeof import('../utils/logger.js').default} */ (
+      container.resolve('logger')
+    );
+    this.logger = logger;
 
-    const envConfig = this.loadEnvironmentConfig()
+    const envConfig = this.loadEnvironmentConfig();
 
-    const validation = ConfigValidator.validate(envConfig)
+    const validation = ConfigValidator.validate(envConfig);
 
     if (!validation.valid) {
-      throw new Error(`Configuration validation failed:\n${validation.errors.join('\n')}`)
+      throw new Error(`Configuration validation failed:\n${validation.errors.join('\n')}`);
     }
+
+    const environment = validation.config['environment'];
+    const profile = getEnvironmentProfile(
+      typeof environment === 'string' ? environment : undefined,
+    );
 
     this.config = Object.freeze({
       ...validation.config,
-      ...ENVIRONMENT_CONFIGS[validation.config.environment],
+      ...profile,
       constants: CONSTANTS,
-    })
+    });
 
-    this.logger.info('Configuration loaded and validated', {
-      environment: this.config.environment,
-      logLevel: this.config.logLevel,
-    })
+    logger.info('Configuration loaded and validated', {
+      environment: this.config['environment'],
+      logLevel: this.config['logLevel'],
+    });
   }
 
   loadEnvironmentConfig() {
-    const envPath = resolve(process.cwd(), '.env')
-    let envVars = {}
+    const envPath = resolve(process.cwd(), '.env');
+    /** @type {Record<string, string>} */
+    let envVars = {};
 
     if (existsSync(envPath)) {
-      const envContent = readFileSync(envPath, 'utf-8')
+      const envContent = readFileSync(envPath, 'utf-8');
       envVars = Object.fromEntries(
         envContent
           .split('\n')
-          .filter(line => line.includes('='))
-          .map(line => line.split('=').map(s => s.trim()))
-      )
+          .filter((line) => line.includes('='))
+          .map((line) => {
+            const separatorIndex = line.indexOf('=');
+            return [line.slice(0, separatorIndex).trim(), line.slice(separatorIndex + 1).trim()];
+          }),
+      );
     }
+
+    /**
+     * @param {string} key
+     * @returns {string|undefined}
+     */
+    const getEnvValue = (key) => {
+      const rawValue = process.env[key] ?? envVars[key];
+      return rawValue !== undefined && String(rawValue).trim() !== ''
+        ? String(rawValue).trim()
+        : undefined;
+    };
 
     return {
-      prefix: process.env.PREFIX || envVars.PREFIX,
-      ownerNumber: process.env.OWNER_NUMBER || envVars.OWNER_NUMBER,
-      botName: process.env.BOT_NAME || envVars.BOT_NAME,
-      version: process.env.VERSION || envVars.VERSION,
-      authDir: process.env.AUTH_DIR || envVars.AUTH_DIR,
-      environment: process.env.NODE_ENV || envVars.NODE_ENV || 'development',
-      logLevel: process.env.LOG_LEVEL || envVars.LOG_LEVEL,
-    }
+      prefix: getEnvValue('SONIC_PREFIX'),
+      ownerNumber: getEnvValue('OWNER_NUMBER'),
+      environment: getEnvValue('NODE_ENV') || 'production',
+    };
   }
 
+  /** @param {string} key */
   get(key) {
     if (!this.config) {
-      throw new Error('Configuration not initialized')
+      throw new Error('Configuration not initialized');
     }
-    return this.config[key]
+    return this.config[key];
   }
 
   getAll() {
     if (!this.config) {
-      throw new Error('Configuration not initialized')
+      throw new Error('Configuration not initialized');
     }
-    return this.config
+    return this.config;
   }
 
+  /** @param {string} feature */
   isFeatureEnabled(feature) {
-    return this.get(feature) === true
+    return this.get(feature) === true;
   }
 
+  /** @param {string} key */
   constant(key) {
-    return this.get('constants')[key]
+    const constants = this.get('constants');
+    if (typeof constants === 'object' && constants !== null && key in constants) {
+      return /** @type {Record<string, unknown>} */ (constants)[key];
+    }
+    return undefined;
   }
 }
 
-container.singleton('configManager', () => new ConfigManager())
+container.singleton('configManager', () => new ConfigManager());
 
-export const config = () => container.resolve('configManager').getAll()
-export const get = key => container.resolve('configManager').get(key)
-export const constant = key => container.resolve('configManager').constant(key)
+export const config = () => container.resolve('configManager').getAll();
+/** @param {string} key */
+export const get = (key) => container.resolve('configManager').get(key);
+/** @param {string} key */
+export const constant = (key) => container.resolve('configManager').constant(key);

@@ -1,11 +1,23 @@
-import { config, emoji as e, getOwner } from '../../config/config.js'
+import { config, emoji as e, getOwner } from '../../config/config.js';
 
+/** @type {import('../../../types/index.js').Command} */
 export default {
-  cmd: ['owner', 'creator'],
+  cmd: ['owner'],
   desc: 'Show bot owner',
 
-  run: async ({ text }) => {
-    const owner = getOwner()
-    await text(`${e.admin} *${config.botName} Owner:* ${owner ? `+${owner}` : 'Not configured'}`)
+  run: async ({ contact, text }) => {
+    const owner = getOwner();
+    const owners = owner
+      ? owner
+          .split(',')
+          .map((n) => n.trim().replace(/[^0-9]/g, ''))
+          .filter(Boolean)
+      : [];
+
+    if (!owners.length) {
+      return text(`${e.admin} *${config.botName} Owner:* Not configured`);
+    }
+
+    await contact(`${config.botName} Owner`, owners);
   },
-}
+};
